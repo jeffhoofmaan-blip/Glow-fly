@@ -1,0 +1,246 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glowfly: Cave of Fading Light</title>
+<meta name="claude:search" content="Glowfly is a one-tap arcade game: fly a firefly through a dark cave, gather pollen to keep your light alive and dodge pointed rocks. It has unlockable colors, shields and changing cave zones, and is a tap-to-fly reflex game for phone browsers. The site has a how-to and a shop for paid firefly colors.">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0d0a1d;--ink:#f4efff;--lime:#deff69;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit;margin:0;padding:0}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{background:var(--bg);color:var(--ink);font:500 17px 'Baloo 2',system-ui,sans-serif;text-align:center;overflow-x:hidden}
+header,section,footer{max-width:420px;margin:0 auto;padding:28px 20px}
+header a{display:inline-block;margin-top:16px;background:var(--lime);color:#1b1438;font-weight:800;padding:8px 36px;border-radius:40px;text-decoration:none}
+h2{font-size:28px;color:var(--lime)}
+.item{display:flex;align-items:center;gap:14px;margin-top:14px;background:#221a44;border-radius:18px;padding:14px;text-align:left}
+.item i{width:44px;height:44px;border-radius:50%;flex:none}
+.item span{flex:1}
+.item button{background:var(--lime);color:#1b1438;font-weight:800;padding:8px 16px;border-radius:30px}
+.item button:disabled{opacity:.55}
+footer{font-size:14px;opacity:.7}
+#stage{position:relative;width:min(100%,420px,52vh);height:80vh;margin:0 auto;border-radius:22px;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{width:100%;height:100%;display:block}
+#menu{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;background:rgba(13,10,29,.62)}
+#menu[hidden]{display:none}
+h1{font-size:46px;font-weight:800;color:var(--lime);line-height:1.05}
+button{font-family:inherit;color:var(--ink);border:0;cursor:pointer;background:none}
+#play{background:var(--lime);color:#1b1438;font-size:24px;font-weight:800;padding:10px 52px;border-radius:40px}
+#skins{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}
+.skin{width:42px;height:42px;border-radius:50%;color:#fff;font-weight:800;text-shadow:0 1px 3px #000}
+.skin.on{outline:3px solid #fff;outline-offset:3px}
+</style>
+<body>
+<header><h1>Glowfly</h1><p>The cave is dark and your light is fading. Fly.</p><a href="#stage">Play free</a></header>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div id="menu">
+    <h1 id="title"></h1>
+    <p id="sub"></p>
+    <button id="play"></button>
+    <div id="skins"></div>
+    <p id="bank"></p>
+    <button id="mute"></button>
+  </div>
+</div>
+<section><h2>How to play</h2><p>Tap to rise and dodge the rocks. Grab amber pollen to keep your light, and blue orbs for a shield.</p></section>
+<section id="shop"><h2>Rare fireflies</h2><p>Extra colors. The game stays free.</p><div id="items"></div><p id="notice" role="status"></p></section>
+<footer>Contact: [your email]<br>Refunds: [your refund policy]</footer>
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), g=cv.getContext('2d'), menu=$('menu');
+const SKINS=[['Lime','#deff69',0],['Amber','#ffc857',25],['Frost','#8ff3ff',75],['Rose','#ff8fc4',150],['Aurora','#7dffc8','★'],['Sunburst','#ff9a3c','★']];
+const ZONES=[['Amethyst Hollow','#3a2a72','#6d5a8c','#c3a6f0'],['Moss Grotto','#155250','#3f7368','#8fe3c4'],['Ember Deep','#652438','#8a4a52','#ffa58a']];
+let save={best:0,pollen:0,skin:0,mute:false,owned:{}};
+try{Object.assign(save,JSON.parse(localStorage.getItem('glowfly')))}catch(e){}
+const store=()=>{try{localStorage.setItem('glowfly',JSON.stringify(save))}catch(e){}};
+
+const W=360;
+let H=640, mode='menu', y=200, vy=0, rocks=[], bits=[], score=0, light=1, shield=0, safe=0, shake=0, count=0, banner=0, t=0, prev=0, ac;
+
+function resize(){
+  const r=cv.getBoundingClientRect(), d=Math.min(devicePixelRatio||1,2);
+  cv.width=r.width*d; cv.height=r.height*d;
+  H=W*r.height/r.width;
+  g.setTransform(cv.width/W,0,0,cv.width/W,0,0);
+}
+function tone(f,d,type,to){
+  if(save.mute||!ac)return;
+  const o=ac.createOscillator(), v=ac.createGain(), n=ac.currentTime;
+  o.type=type; o.frequency.setValueAtTime(f,n); o.frequency.exponentialRampToValueAtTime(to,n+d);
+  v.gain.setValueAtTime(.1,n); v.gain.exponentialRampToValueAtTime(.001,n+d);
+  o.connect(v).connect(ac.destination); o.start(n); o.stop(n+d);
+}
+function burst(x,py,c,n){
+  for(let i=0;i<n;i++)bits.push({x,y:py,c,vx:(Math.random()-.5)*180-40,vy:(Math.random()-.5)*180,l:.7});
+}
+function flap(){
+  if(mode!=='play')return;
+  vy=-380; tone(420,.07,'triangle',620); burst(80,y+6,SKINS[save.skin][1],3);
+}
+function start(){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+  if(mode!=='pause'){y=H/2;rocks=[];bits=[];score=0;light=1;shield=0;safe=0;count=0;banner=2}
+  mode='play'; menu.hidden=true; flap();
+  $('stage').scrollIntoView({block:'center',behavior:'smooth'});
+}
+function show(title,sub,label){
+  $('title').textContent=title; $('sub').textContent=sub; $('play').textContent=label;
+  $('bank').textContent='Best '+save.best+'. Pollen collected: '+save.pollen;
+  $('mute').textContent=save.mute?'Sound: off':'Sound: on';
+  $('mute').onclick=()=>{save.mute=!save.mute;store();show(title,sub,label)};
+  $('skins').textContent='';
+  SKINS.forEach(([name,color,need],i)=>{
+    const b=document.createElement('button'), open=need==='★'?!!save.owned[name]:save.pollen>=need;
+    b.className='skin'+(i===save.skin?' on':'');
+    b.style.background=color; b.style.opacity=open?1:.4;
+    b.textContent=open?'':need;
+    b.setAttribute('aria-label',open?name:need==='★'?name+', in the shop':name+', needs '+need+' pollen');
+    b.onclick=()=>{if(open){save.skin=i;store();show(title,sub,label)}else if(need==='★')$('shop').scrollIntoView({behavior:'smooth'})};
+    $('skins').append(b);
+  });
+  menu.hidden=false;
+}
+function spawn(){
+  count++;
+  const gap=Math.max(140,190-score*1.5), m=gap/2+60, last=rocks[rocks.length-1];
+  let gy=(last?last.gy:H/2)+(Math.random()-.5)*320;
+  gy=Math.max(m,Math.min(H-m,gy));
+  rocks.push({x:W+50,gy,gap,passed:false,orb:{dy:(Math.random()-.5)*gap*.45,shield:count%8===0}});
+}
+function hit(r){
+  for(let i=0;i<10;i++){
+    const a=i*.628, px=90+Math.cos(a)*9, py=y+Math.sin(a)*9, k=1-Math.abs(px-r.x)/46;
+    if(k>0&&(py<(r.gy-r.gap/2)*k||py>H-(H-r.gy-r.gap/2)*k))return true;
+  }
+  return false;
+}
+function crash(){
+  if(shield){shield=0;safe=1.3;shake=.25;vy=y>H/2?-380:150;tone(180,.25,'sawtooth',60);return}
+  mode='over'; shake=.4; burst(90,y,SKINS[save.skin][1],30); tone(200,.5,'sawtooth',40);
+  const record=score>save.best;
+  if(record)save.best=score;
+  store();
+  setTimeout(()=>show(record?'New best!':'Lights out','You flew past '+score+(score===1?' rock':' rocks'),'Fly again'),700);
+}
+function update(dt){
+  t+=dt; shake-=dt;
+  bits.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.l-=dt});
+  bits=bits.filter(p=>p.l>0);
+  if(mode!=='play')return;
+  vy+=1150*dt; y+=vy*dt; safe-=dt; banner-=dt;
+  light=Math.max(0,light-.07*dt);
+  if(!rocks.length||rocks[rocks.length-1].x<W-180)spawn();
+  const speed=Math.min(240,150+score*2.5);
+  for(const r of rocks){
+    r.x-=speed*dt;
+    const o=r.orb;
+    if(o&&Math.hypot(r.x-90,r.gy+o.dy-y)<24){
+      if(o.shield){shield=1;tone(300,.3,'sine',900)}
+      else{light=Math.min(1,light+.3);save.pollen++;tone(880,.12,'sine',1320)}
+      burst(r.x,r.gy+o.dy,o.shield?'#8ff3ff':'#ffc857',12); r.orb=null;
+    }
+    if(!r.passed&&r.x<90){
+      r.passed=true; score++;
+      if(score%10===0){banner=2;tone(523,.35,'square',1046)}
+    }
+  }
+  rocks=rocks.filter(r=>r.x>-50);
+  if(safe<=0&&(y<10||y>H-10||rocks.some(hit)))crash();
+  y=Math.max(10,Math.min(H-10,y));
+}
+function tri(x,base,tip,half){
+  g.beginPath();g.moveTo(x-half,base);g.lineTo(x,tip);g.lineTo(x+half,base);g.closePath();
+}
+function dot(x,py,r,c,a){
+  g.globalAlpha=a??1;g.fillStyle=c;g.beginPath();g.arc(x,py,r,0,7);g.fill();g.globalAlpha=1;
+}
+function draw(){
+  const z=ZONES[Math.floor(score/10)%ZONES.length], c=SKINS[save.skin][1];
+  const fy=mode==='menu'?H*.14+Math.sin(t*3)*8:y;
+  g.save();
+  if(shake>0)g.translate((Math.random()-.5)*10,(Math.random()-.5)*10);
+  g.fillStyle=z[1];g.fillRect(-10,-10,W+20,H+20);
+  g.fillStyle='rgba(0,0,0,.28)';
+  for(let i=0;i<8;i++){
+    const x=((i*60-t*20)%480+480)%480-60, h=60+(i*37)%90;
+    tri(x,-10,h,34);g.fill();tri(x+30,H+10,H-h,40);g.fill();
+  }
+  g.fillStyle=z[2];
+  for(const r of rocks){tri(r.x,0,r.gy-r.gap/2,46);g.fill();tri(r.x,H,r.gy+r.gap/2,46);g.fill()}
+  const R=130+light*360, dark=g.createRadialGradient(90,fy,R*.3,90,fy,R);
+  dark.addColorStop(0,'rgba(8,5,20,0)');dark.addColorStop(1,'rgba(8,5,20,.93)');
+  g.fillStyle=dark;g.fillRect(-10,-10,W+20,H+20);
+  g.strokeStyle=z[3];g.lineWidth=2;g.globalAlpha=.55;
+  for(const r of rocks){tri(r.x,0,r.gy-r.gap/2,46);g.stroke();tri(r.x,H,r.gy+r.gap/2,46);g.stroke()}
+  g.globalAlpha=1;
+  for(const r of rocks)if(r.orb){
+    const py=r.gy+r.orb.dy, col=r.orb.shield?'#8ff3ff':'#ffc857';
+    dot(r.x,py,14+Math.sin(t*6)*2,col,.22);dot(r.x,py,6,col);
+  }
+  bits.forEach(p=>dot(p.x,p.y,3,p.c,p.l/.7));
+  dot(90,fy,28,c,.18);dot(90,fy,18,c,.25);
+  dot(84,fy-11-Math.sin(t*30)*3,8,'#fff',.6);
+  dot(90,fy,11,c);dot(96,fy-3,2.5,'#1b1438');
+  if(shield||safe>0){g.strokeStyle='#8ff3ff';g.beginPath();g.arc(90,fy,19,0,7);g.stroke()}
+  g.restore();
+  if(mode==='menu')return;
+  g.textAlign='center';g.fillStyle='#fff';
+  g.font="800 52px 'Baloo 2',sans-serif";g.fillText(score,W/2,70);
+  g.fillStyle='rgba(255,255,255,.2)';g.fillRect(120,84,120,7);
+  g.fillStyle=c;g.fillRect(120,84,120*light,7);
+  if(banner>0){g.fillStyle=z[3];g.font="800 24px 'Baloo 2',sans-serif";g.fillText(z[0],W/2,124)}
+}
+function loop(now){
+  const dt=Math.min((now-prev)/1000||0,.033);prev=now;
+  if(mode!=='pause')update(dt);
+  draw();requestAnimationFrame(loop);
+}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();flap()});
+$('play').onclick=start;
+addEventListener('keydown',e=>{
+  if(e.code!=='Space'&&e.code!=='ArrowUp')return;
+  e.preventDefault();
+  if(e.repeat)return;
+  if(mode==='play')flap();else if(!menu.hidden)start();
+});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden&&mode==='play'){mode='pause';show('Paused','Your firefly is waiting','Resume')}
+});
+addEventListener('resize',resize);
+resize();
+show('Glowfly','Tap to fly. Grab pollen before your light fades.','Play');
+requestAnimationFrame(loop);
+
+// ===== YOUR SETTINGS =====
+const PRICE='$1.99';
+const BUY={Aurora:'',Sunburst:''};  // Stripe Payment Link for each color
+const VERIFY='';                    // web address of your worker.js
+
+function shop(){
+  $('items').textContent='';
+  SKINS.filter(k=>k[2]==='★').forEach(([name,color])=>{
+    const row=document.createElement('div'), b=document.createElement('button'), ready=BUY[name]&&VERIFY;
+    row.className='item';
+    row.innerHTML='<i style="background:'+color+'"></i><span>'+name+' firefly</span>';
+    b.textContent=save.owned[name]?'Owned':ready?'Buy '+PRICE:'Coming soon';
+    b.disabled=!!save.owned[name]||!ready;
+    b.onclick=()=>location.href=BUY[name];
+    row.append(b); $('items').append(row);
+  });
+}
+async function claim(){
+  const id=new URLSearchParams(location.search).get('session_id');
+  if(!id||!VERIFY)return;
+  try{
+    const {skin}=await (await fetch(VERIFY+'?session_id='+encodeURIComponent(id))).json();
+    if(!skin)throw 0;
+    save.owned[skin]=true; save.skin=SKINS.findIndex(k=>k[0]===skin); store(); shop();
+    show('Glowfly',skin+' firefly unlocked!','Play');
+    $('notice').textContent=skin+' unlocked. Have fun!';
+  }catch(e){$('notice').textContent='We couldn’t confirm your payment. Reload to try again, or contact us.'}
+}
+shop(); claim();
+new IntersectionObserver(e=>{
+  if(!e[0].isIntersecting&&mode==='play'){mode='pause';show('Paused','Your firefly is waiting','Resume')}
+}).observe($('stage'));
+</script>
+</body>
